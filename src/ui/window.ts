@@ -1,27 +1,44 @@
 import Adw from "gi://Adw?version=1";
+import Gio from "gi://Gio";
+import GLib from "gi://GLib";
 import GObject from "gi://GObject";
 import Gtk from "gi://Gtk?version=4.0";
-import { matches, SOURCE_LABELS, SOURCES, type App, type Filter } from "../core/model.ts";
+import {
+  formatSize,
+  matches,
+  sortApps,
+  SOURCE_LABELS,
+  SOURCES,
+  type App,
+  type Filter,
+  type SortOrder,
+} from "../core/model.ts";
 import { loadApps } from "../gjs/catalog.ts";
 import { detailsPage } from "./details.ts";
 import { appIcon, errorMessage } from "./util.ts";
 
-function appRow(app: App): Adw.ActionRow {
+function appRow(app: App, order: SortOrder): Adw.ActionRow {
   // Markup is switched off before the text is set: descriptions often contain a bare "&".
   const row = new Adw.ActionRow({ useMarkup: false, subtitleLines: 1, activatable: true });
   row.title = app.name;
   row.subtitle = app.description;
   row.add_prefix(appIcon(app, 32));
-  const source = new Gtk.Label({ label: SOURCE_LABELS[app.source], valign: Gtk.Align.CENTER });
-  source.add_css_class("dim-label");
-  source.add_css_class("caption");
-  row.add_suffix(source);
+  // The caption shows whatever the list is sorted by, so the order explains itself.
+  const size = app.size === null ? "Unknown size" : formatSize(app.size);
+  const caption = new Gtk.Label({
+    label: order === "size" ? size : SOURCE_LABELS[app.source],
+    valign: Gtk.Align.CENTER,
+  });
+  caption.add_css_class("dim-label");
+  caption.add_css_class("caption");
+  row.add_suffix(caption);
   row.add_suffix(new Gtk.Image({ iconName: "go-next-symbolic" }));
   return row;
 }
 
 export function createWindow(application: Adw.Application): Adw.ApplicationWindow {
   let apps: App[] = [];
+  let order: SortOrder = "name";
   const filter: Filter = { query: "", source: null };
 
   const list = new Gtk.ListBox({ selectionMode: Gtk.SelectionMode.NONE, valign: Gtk.Align.START });
@@ -77,12 +94,16 @@ export function createWindow(application: Adw.Application): Adw.ApplicationWindo
     return app !== undefined && matches(app, filter);
   });
 
+  const show = (loaded: App[]): void => {
+    apps = sortApps(loaded, order);
+    list.remove_all();
+    for (const app of apps) list.append(appRow(app, order));
+    refilter();
+  };
+
   const reload = async (): Promise<void> => {
     try {
-      apps = await loadApps();
-      list.remove_all();
-      for (const app of apps) list.append(appRow(app));
-      refilter();
+      show(await loadApps());
     } catch (e) {
       failed.description = errorMessage(e);
       stack.visibleChildName = "failed";
@@ -120,20 +141,34 @@ export function createWindow(application: Adw.Application): Adw.ApplicationWindo
     refilter();
   });
 
-  const refresh = new Gtk.Button({ iconName: "view-refresh-symbolic", tooltipText: "Refresh" });
-  refresh.connect("clicked", () => void reload());
+  const menu = new Gio.Menu();
+  const sorting = new Gio.Menu();
+  sorting.append("Sort by Name", "win.sort::name");
+  sorting.append("Sort by Size", "win.sort::size");
+  menu.append_section(null, sorting);
+  const general = new Gio.Menu();
+  general.append("Refresh", "win.refresh");
+  general.append("About Usher", "app.about");
+  menu.append_section(null, general);
 
   const header = new Adw.HeaderBar({ titleWidget: title });
   header.pack_start(searchButton);
   header.pack_start(sources);
-  header.pack_end(refresh);
+  header.pack_end(
+    new Gtk.MenuButton({
+      iconName: "open-menu-symbolic",
+      tooltipText: "Main Menu",
+      menuModel: menu,
+      primary: true,
+    }),
+  );
 
   const listView = new Adw.ToolbarView({ content: stack });
   listView.add_top_bar(header);
   listView.add_top_bar(searchBar);
 
   const navigation = new Adw.NavigationView();
-  navigation.add(new Adw.NavigationPage({ title: "Usher", child: listView }));
+  navigation.add(new Adw.NavigationPage({ title: "Usher", tag: "list", child: listView }));
   const toasts = new Adw.ToastOverlay({ child: navigation });
 
   const window = new Adw.ApplicationWindow({
@@ -159,6 +194,31 @@ export function createWindow(application: Adw.Application): Adw.ApplicationWindo
       }),
     );
   });
+
+  const sort = Gio.SimpleAction.new_stateful(
+    "sort",
+    GLib.VariantType.new("s"),
+    GLib.Variant.new_string(order),
+  );
+  sort.connect("activate", (_action, parameter) => {
+    if (!parameter) return;
+    order = parameter.get_string()[0] as SortOrder;
+    sort.set_state(parameter);
+    show(apps);
+  });
+  window.add_action(sort);
+
+  const refresh = new Gio.SimpleAction({ name: "refresh" });
+  refresh.connect("activate", () => void reload());
+  window.add_action(refresh);
+
+  const find = new Gio.SimpleAction({ name: "search" });
+  find.connect("activate", () => {
+    navigation.pop_to_tag("list");
+    searchBar.searchModeEnabled = true;
+    search.grab_focus();
+  });
+  window.add_action(find);
 
   void reload();
   return window;

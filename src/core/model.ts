@@ -42,8 +42,8 @@ export interface App {
   /** Flatpak installation the app lives in. */
   installation: "user" | "system" | null;
   version: string | null;
-  /** Installed size, already formatted for display. */
-  size: string | null;
+  /** Installed size in bytes. */
+  size: number | null;
 }
 
 function stripSuffix(id: string): string {
@@ -110,9 +110,30 @@ export function matches(app: App, filter: Filter): boolean {
   return words.every((word) => haystack.includes(word));
 }
 
-export function sortByName(apps: App[]): App[] {
-  return [...apps].sort(
-    (a, b) =>
-      a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || a.id.localeCompare(b.id),
+export const SORT_ORDERS = ["name", "size"] as const;
+export type SortOrder = (typeof SORT_ORDERS)[number];
+
+function byName(a: App, b: App): number {
+  return (
+    a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || a.id.localeCompare(b.id)
   );
+}
+
+/** A sorted copy: alphabetical, or largest first with apps of unknown size last. */
+export function sortApps(apps: App[], order: SortOrder): App[] {
+  if (order === "name") return [...apps].sort(byName);
+  return [...apps].sort((a, b) => (b.size ?? -1) - (a.size ?? -1) || byName(a, b));
+}
+
+/** Format a byte count the way GLib and Flatpak do: decimal units, one decimal place. */
+export function formatSize(bytes: number): string {
+  if (bytes < 1000) return `${bytes} bytes`;
+  const units = ["kB", "MB", "GB", "TB"];
+  let value = bytes / 1000;
+  let unit = 0;
+  while (value >= 999.95 && unit < units.length - 1) {
+    value /= 1000;
+    unit += 1;
+  }
+  return `${value.toFixed(1)} ${units[unit]}`;
 }

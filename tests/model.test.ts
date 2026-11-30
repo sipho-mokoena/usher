@@ -2,8 +2,9 @@ import { describe, expect, test } from "vite-plus/test";
 import {
   appImagePath,
   classify,
+  formatSize,
   matches,
-  sortByName,
+  sortApps,
   type DesktopEntry,
 } from "../src/core/model.ts";
 
@@ -125,8 +126,29 @@ describe("matches", () => {
   });
 });
 
-test("sortByName ignores case and does not mutate its input", () => {
-  const apps = ["zed", "Alpha", "beta"].map((name) => classify(entry({ name }), HOME));
-  expect(sortByName(apps).map((app) => app.name)).toEqual(["Alpha", "beta", "zed"]);
-  expect(apps.map((app) => app.name)).toEqual(["zed", "Alpha", "beta"]);
+describe("sortApps", () => {
+  test("by name ignores case and does not mutate its input", () => {
+    const apps = ["zed", "Alpha", "beta"].map((name) => classify(entry({ name }), HOME));
+    expect(sortApps(apps, "name").map((app) => app.name)).toEqual(["Alpha", "beta", "zed"]);
+    expect(apps.map((app) => app.name)).toEqual(["zed", "Alpha", "beta"]);
+  });
+
+  test("by size puts the largest first and apps of unknown size last", () => {
+    const sized = (name: string, size: number | null) => ({
+      ...classify(entry({ name }), HOME),
+      size,
+    });
+    const apps = [sized("unknown", null), sized("small", 10), sized("big", 5000), sized("b", 10)];
+    expect(sortApps(apps, "size").map((app) => app.name)).toEqual(["big", "b", "small", "unknown"]);
+  });
+});
+
+test.each([
+  [512, "512 bytes"],
+  [1536, "1.5 kB"],
+  [441_300_000, "441.3 MB"],
+  [999_990_000, "1.0 GB"],
+  [3_000_000_000, "3.0 GB"],
+])("formatSize(%d) = %s", (bytes, expected) => {
+  expect(formatSize(bytes)).toBe(expected);
 });

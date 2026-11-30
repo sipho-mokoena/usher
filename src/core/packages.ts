@@ -2,7 +2,20 @@ import { appImagePath, type App } from "./model.ts";
 
 export interface PackageInfo {
   version: string | null;
-  size: string | null;
+  /** Installed size in bytes. */
+  size: number | null;
+}
+
+const UNIT_BYTES: Record<string, number> = { bytes: 1, kb: 1e3, mb: 1e6, gb: 1e9, tb: 1e12 };
+
+/** Parse a size as Flatpak prints it, e.g. `441.3 MB`, into bytes. */
+export function parseSize(text: string): number | null {
+  // Flatpak separates the number and unit with a no-break space, which `\s` also matches.
+  const match = /^([\d.,]+)\s*([a-z]+)$/i.exec(text.trim());
+  if (!match) return null;
+  const value = Number(match[1]!.replace(",", "."));
+  const unit = UNIT_BYTES[match[2]!.toLowerCase()];
+  return Number.isFinite(value) && unit !== undefined ? Math.round(value * unit) : null;
 }
 
 /** Key for a Flatpak app in the map `parseFlatpakList` returns. */
@@ -23,7 +36,10 @@ export function parseFlatpakList(output: string): Map<string, PackageInfo> {
   for (const line of output.split("\n")) {
     const [appId, version, size, installation] = line.split("\t").map((cell) => cell.trim());
     if (!appId || !installation) continue;
-    result.set(flatpakKey(installation, appId), { version: version || null, size: size || null });
+    result.set(flatpakKey(installation, appId), {
+      version: version || null,
+      size: parseSize(size ?? ""),
+    });
   }
   return result;
 }
@@ -51,19 +67,13 @@ export function parseDpkgStatus(output: string): Map<string, PackageInfo> {
     const [name, version, kib] = line.split("\t");
     if (!name) continue;
     const size = Number(kib);
+    // dpkg reports Installed-Size in KiB.
     result.set(name, {
       version: version || null,
-      size: kib && Number.isFinite(size) ? formatKib(size) : null,
+      size: kib && Number.isFinite(size) ? size * 1024 : null,
     });
   }
   return result;
-}
-
-export function formatKib(kib: number): string {
-  if (kib < 1024) return `${kib} kB`;
-  const mib = kib / 1024;
-  if (mib < 1024) return `${mib.toFixed(1)} MB`;
-  return `${(mib / 1024).toFixed(1)} GB`;
 }
 
 /** Packages `apt-get -s remove <pkg>` says it would remove, the requested one included. */
@@ -82,8 +92,18 @@ export type Removal =
   /** Move files to the trash. */
   | { kind: "trash"; paths: string[] };
 
+export interface RemovalOptions {
+  /** For a Flatpak, also delete the data the app stored in the home directory. */
+  deleteData?: boolean;
+}
+
+/** Where a Flatpak app keeps its data, relative to the home directory. */
+export function flatpakDataDir(home: string, appId: string): string {
+  return `${home}/.var/app/${appId}`;
+}
+
 /** How to uninstall an app, or `null` when Usher does not know a safe way. */
-export function planRemoval(app: App): Removal | null {
+export function planRemoval(app: App, options: RemovalOptions = {}): Removal | null {
   switch (app.source) {
     case "flatpak":
       if (app.packageName === null) return null;
@@ -94,6 +114,7 @@ export function planRemoval(app: App): Removal | null {
           "uninstall",
           "--noninteractive",
           app.installation === "user" ? "--user" : "--system",
+          ...(options.deleteData ? ["--delete-data"] : []),
           app.packageName,
         ],
         simulate: null,

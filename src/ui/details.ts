@@ -1,8 +1,10 @@
 import Adw from "gi://Adw?version=1";
 import Gio from "gi://Gio";
 import Gtk from "gi://Gtk?version=4.0";
-import { SOURCE_LABELS, type App } from "../core/model.ts";
-import { parseAptSimulation, planRemoval, type Removal } from "../core/packages.ts";
+import GLib from "gi://GLib";
+import { formatSize, SOURCE_LABELS, type App } from "../core/model.ts";
+import { flatpakDataDir, parseAptSimulation, planRemoval, type Removal } from "../core/packages.ts";
+import { isAutostart, setAutostart } from "../gjs/autostart.ts";
 import { launch, remove } from "../gjs/catalog.ts";
 import { run } from "../gjs/exec.ts";
 import { appIcon, errorMessage } from "./util.ts";
@@ -43,17 +45,27 @@ async function describeRemoval(app: App, removal: Removal): Promise<string> {
   );
 }
 
-async function uninstall(
-  app: App,
-  removal: Removal,
-  host: Host,
-  button: Gtk.Button,
-): Promise<void> {
+/** A "delete data too" choice, offered only for a Flatpak that has left data behind. */
+function deleteDataChoice(app: App): Gtk.CheckButton | null {
+  if (app.source !== "flatpak" || app.packageName === null) return null;
+  const dir = flatpakDataDir(GLib.get_home_dir(), app.packageName);
+  if (!GLib.file_test(dir, GLib.FileTest.IS_DIR)) return null;
+  return new Gtk.CheckButton({
+    label: "Also delete this app’s data and settings",
+    halign: Gtk.Align.CENTER,
+  });
+}
+
+async function uninstall(app: App, host: Host, button: Gtk.Button): Promise<void> {
+  const removal = planRemoval(app);
+  if (removal === null) return;
   button.sensitive = false;
   try {
+    const deleteData = deleteDataChoice(app);
     const dialog = new Adw.AlertDialog({
       heading: `Uninstall ${app.name}?`,
       body: await describeRemoval(app, removal),
+      extraChild: deleteData,
     });
     dialog.add_response("cancel", "Cancel");
     dialog.add_response("uninstall", "Uninstall");
@@ -65,14 +77,34 @@ async function uninstall(
       dialog.present(host.window);
     });
     if (response !== "uninstall") return;
-    await remove(removal);
+    button.label = "Uninstalling…";
+    await remove(planRemoval(app, { deleteData: deleteData?.active ?? false }) ?? removal);
     host.toast(`${app.name} was uninstalled`);
     host.removed(app);
   } catch (e) {
     host.toast(`Could not uninstall ${app.name}: ${errorMessage(e)}`);
   } finally {
+    button.label = "Uninstall";
     button.sensitive = true;
   }
+}
+
+function autostartRow(app: App, host: Host): Adw.SwitchRow {
+  const row = new Adw.SwitchRow({
+    title: "Start at Login",
+    subtitle: "Open this app automatically when you log in",
+    active: isAutostart(app),
+  });
+  row.connect("notify::active", () => {
+    if (row.active === isAutostart(app)) return;
+    try {
+      setAutostart(app, row.active);
+    } catch (e) {
+      host.toast(`Could not change autostart for ${app.name}: ${errorMessage(e)}`);
+      row.active = isAutostart(app);
+    }
+  });
+  return row;
 }
 
 export function detailsPage(app: App, host: Host): Adw.NavigationPage {
@@ -101,21 +133,24 @@ export function detailsPage(app: App, host: Host): Adw.NavigationPage {
     }
   });
 
-  const removal = planRemoval(app);
-  const uninstallButton = new Gtk.Button({ label: "Uninstall", sensitive: removal !== null });
+  const removable = planRemoval(app) !== null;
+  const uninstallButton = new Gtk.Button({ label: "Uninstall", sensitive: removable });
   uninstallButton.add_css_class("pill");
   uninstallButton.add_css_class("destructive-action");
-  if (removal === null) {
+  if (!removable) {
     uninstallButton.tooltipText = "Usher could not find the package that installed this app";
   } else {
-    uninstallButton.connect("clicked", () => void uninstall(app, removal, host, uninstallButton));
+    uninstallButton.connect("clicked", () => void uninstall(app, host, uninstallButton));
   }
 
   const actions = new Gtk.Box({ spacing: 12, halign: Gtk.Align.CENTER, marginTop: 12 });
   actions.append(open);
   actions.append(uninstallButton);
 
-  const group = new Adw.PreferencesGroup({ marginTop: 24 });
+  const behaviour = new Adw.PreferencesGroup({ marginTop: 24 });
+  behaviour.add(autostartRow(app, host));
+
+  const group = new Adw.PreferencesGroup({ marginTop: 12 });
   const source =
     app.source === "flatpak" && app.installation
       ? `${SOURCE_LABELS.flatpak} (${app.installation})`
@@ -139,7 +174,7 @@ export function detailsPage(app: App, host: Host): Adw.NavigationPage {
     property("Source", source),
     property(app.source === "flatpak" ? "Application ID" : "Package", app.packageName),
     property("Version", app.version),
-    property("Installed size", app.size),
+    property("Installed size", app.size === null ? null : formatSize(app.size)),
     property("Command", app.exec),
     desktopFile,
   ]) {
@@ -154,7 +189,7 @@ export function detailsPage(app: App, host: Host): Adw.NavigationPage {
     marginStart: 12,
     marginEnd: 12,
   });
-  for (const child of [icon, name, description, actions, group]) content.append(child);
+  for (const child of [icon, name, description, actions, behaviour, group]) content.append(child);
 
   const view = new Adw.ToolbarView({
     content: new Gtk.ScrolledWindow({

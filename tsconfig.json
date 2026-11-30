@@ -8,6 +8,7 @@
     "allowImportingTsExtensions": true,
     "esModuleInterop": true,
     "skipLibCheck": true,
+    "resolveJsonModule": true,
     "lib": ["ES2022"],
     "types": ["@girs/gjs", "@girs/gtk-4.0", "@girs/adw-1", "node"]
   },

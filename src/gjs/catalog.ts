@@ -1,6 +1,6 @@
 import Gio from "gi://Gio";
 import GLib from "gi://GLib";
-import { classify, sortByName, type App } from "../core/model.ts";
+import { classify, type App } from "../core/model.ts";
 import {
   DPKG_STATUS_FORMAT,
   FLATPAK_LIST_ARGV,
@@ -93,11 +93,11 @@ async function addDpkgDetails(apps: App[]): Promise<void> {
   }
 }
 
-/** Every application the desktop would show, with package details where they can be found. */
+/** Every application the desktop would show, unsorted, with package details where found. */
 export async function loadApps(): Promise<App[]> {
   const apps = readEntries();
   await Promise.all([addFlatpakDetails(apps), addDpkgDetails(apps)]);
-  return sortByName(apps);
+  return apps;
 }
 
 export function launch(app: App): void {
