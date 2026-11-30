@@ -9,6 +9,8 @@ import { createWindow } from "./ui/window.ts";
 const APP_ID = "io.github.sipho_mokoena.Usher";
 const WEBSITE = "https://github.com/sipho-mokoena/usher";
 
+// The program name is what X11 reports as the window class, which ties the window to its launcher.
+GLib.set_prgname(APP_ID);
 GLib.set_application_name("Usher");
 Gtk.Window.set_default_icon_name(APP_ID);
 

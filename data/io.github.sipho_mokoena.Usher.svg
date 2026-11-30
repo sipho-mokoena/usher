@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#62a0ea"/>
+      <stop offset="1" stop-color="#1a5fb4"/>
+    </linearGradient>
+  </defs>
+  <!-- A shelf of installed apps, with one being shown out. -->
+  <rect x="8" y="12" width="112" height="108" rx="24" fill="#134a8e"/>
+  <rect x="8" y="8" width="112" height="108" rx="24" fill="url(#bg)"/>
+  <g fill="#ffffff">
+    <rect x="28" y="28" width="30" height="30" rx="8"/>
+    <rect x="70" y="28" width="30" height="30" rx="8"/>
+    <rect x="28" y="70" width="30" height="30" rx="8"/>
+  </g>
+  <rect x="70" y="70" width="30" height="30" rx="8" fill="none" stroke="#ffffff" stroke-opacity="0.55" stroke-width="3" stroke-dasharray="6 5"/>
+  <rect x="78" y="78" width="30" height="30" rx="8" fill="#ffa348"/>
+</svg>

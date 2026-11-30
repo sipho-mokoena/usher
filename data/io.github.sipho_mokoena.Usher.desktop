@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Usher
+GenericName=App Manager
+Comment=Browse, inspect, open and uninstall installed applications
+Exec=usher
+Icon=io.github.sipho_mokoena.Usher
+Terminal=false
+Categories=GTK;GNOME;System;
+Keywords=apps;applications;uninstall;remove;flatpak;package;autostart;
+StartupNotify=true
+StartupWMClass=io.github.sipho_mokoena.Usher

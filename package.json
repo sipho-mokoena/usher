@@ -7,6 +7,8 @@
   "scripts": {
     "build": "vp run build:app",
     "start": "vp run build:app && gjs -m dist/usher.js",
+    "app:install": "vp run build:app && sh scripts/install.sh",
+    "app:uninstall": "sh scripts/install.sh --uninstall",
     "test": "vp test run",
     "check": "vp check",
     "ready": "vp check && vp test run && vp run build"
