@@ -28,12 +28,21 @@ packages and `flatpak` for Flatpaks; without them the apps are still listed, wit
 
 ## Install
 
+**From a release** (needs only `gjs`, GTK 4 and libadwaita, no build tools):
+
+```sh
+curl -L https://github.com/sipho-mokoena/usher/releases/latest/download/usher.tar.gz | tar xz
+sh usher-*/scripts/install.sh
+```
+
+**From source:**
+
 ```sh
 pnpm install
 pnpm app:install     # builds, then installs to ~/.local
 ```
 
-Usher then shows up in the app grid. `pnpm app:uninstall` removes it again; set `PREFIX` to install
+Usher then shows up in the app grid. `sh scripts/install.sh --uninstall` (or `pnpm app:uninstall`) removes it again; set `PREFIX` to install
 somewhere other than `~/.local`.
 
 Shortcuts: <kbd>Ctrl</kbd>+<kbd>F</kbd> search (or just start typing), <kbd>Ctrl</kbd>+<kbd>R</kbd>

@@ -1,0 +1,39 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install gjs
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gjs
+      - uses: voidzero-dev/setup-vp@v1.22.0
+        with:
+          node-version: "lts"
+          cache: true
+          run-install: true
+      - name: Check the tag matches package.json
+        run: test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
+      - run: vp check
+      - run: vp test run
+      - run: vp run build
+      - name: Package
+        run: |
+          name="usher-${GITHUB_REF_NAME#v}"
+          mkdir -p "$name/dist" "$name/scripts"
+          cp dist/usher.js "$name/dist/"
+          cp scripts/install.sh "$name/scripts/"
+          cp -r data README.md LICENSE "$name/"
+          tar czf "$name.tar.gz" "$name"
+          cp "$name.tar.gz" usher.tar.gz
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" usher-*.tar.gz usher.tar.gz --title "Usher ${GITHUB_REF_NAME#v}" --generate-notes
