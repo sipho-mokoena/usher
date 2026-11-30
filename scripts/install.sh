@@ -13,6 +13,11 @@ desktop=$prefix/share/applications/$id.desktop
 icon=$prefix/share/icons/hicolor/scalable/apps/$id.svg
 
 refresh() {
+  # Icon themes are rescanned only when the theme directory itself changes, so a running session
+  # would otherwise keep showing a placeholder icon.
+  if [ -d "$prefix/share/icons/hicolor" ]; then
+    touch "$prefix/share/icons/hicolor"
+  fi
   if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database -q "$prefix/share/applications" || true
   fi

@@ -1,8 +1,10 @@
 import Adw from "gi://Adw?version=1";
 import Gio from "gi://Gio";
 import GLib from "gi://GLib";
+import Gdk from "gi://Gdk?version=4.0";
 import GObject from "gi://GObject";
 import Gtk from "gi://Gtk?version=4.0";
+import Pango from "gi://Pango";
 import {
   formatSize,
   matches,
@@ -15,25 +17,61 @@ import {
 } from "../core/model.ts";
 import { loadApps } from "../gjs/catalog.ts";
 import { detailsPage } from "./details.ts";
+import { uninstallApps } from "./uninstall.ts";
 import { appIcon, errorMessage } from "./util.ts";
 
-function appRow(app: App, order: SortOrder): Adw.ActionRow {
-  // Markup is switched off before the text is set: descriptions often contain a bare "&".
-  const row = new Adw.ActionRow({ useMarkup: false, subtitleLines: 1, activatable: true });
-  row.title = app.name;
-  row.subtitle = app.description;
-  row.add_prefix(appIcon(app, 32));
-  // The caption shows whatever the list is sorted by, so the order explains itself.
-  const size = app.size === null ? "Unknown size" : formatSize(app.size);
-  const caption = new Gtk.Label({
-    label: order === "size" ? size : SOURCE_LABELS[app.source],
-    valign: Gtk.Align.CENTER,
+const CSS = `
+flowboxchild.app-tile { border-radius: 12px; padding: 12px 6px; }
+flowboxchild.app-tile:hover { background-color: alpha(currentColor, 0.07); }
+flowboxchild.app-tile.chosen { background-color: alpha(@accent_bg_color, 0.3); }
+`;
+
+interface Tile {
+  child: Gtk.FlowBoxChild;
+  /** Shown only while selecting; mirrors whether the app is part of the selection. */
+  check: Gtk.CheckButton;
+}
+
+function appTile(app: App, order: SortOrder): Tile {
+  const name = new Gtk.Label({
+    label: app.name,
+    justify: Gtk.Justification.CENTER,
+    wrap: true,
+    wrapMode: Pango.WrapMode.WORD_CHAR,
+    lines: 2,
+    ellipsize: Pango.EllipsizeMode.END,
+    maxWidthChars: 14,
   });
+  // The caption shows whatever the grid is sorted by, so the order explains itself.
+  const size = app.size === null ? "Unknown size" : formatSize(app.size);
+  const caption = new Gtk.Label({ label: order === "size" ? size : SOURCE_LABELS[app.source] });
   caption.add_css_class("dim-label");
   caption.add_css_class("caption");
-  row.add_suffix(caption);
-  row.add_suffix(new Gtk.Image({ iconName: "go-next-symbolic" }));
-  return row;
+
+  const box = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 6 });
+  box.append(appIcon(app, 64));
+  box.append(name);
+  box.append(caption);
+
+  // Clicks go through the check mark to the tile, which toggles it.
+  const check = new Gtk.CheckButton({
+    halign: Gtk.Align.START,
+    valign: Gtk.Align.START,
+    visible: false,
+    canTarget: false,
+    canFocus: false,
+  });
+  check.add_css_class("selection-mode");
+  const overlay = new Gtk.Overlay({ child: box });
+  overlay.add_overlay(check);
+
+  const child = new Gtk.FlowBoxChild({
+    child: overlay,
+    widthRequest: 132,
+    tooltipText: app.description || app.name,
+  });
+  child.add_css_class("app-tile");
+  return { child, check };
 }
 
 export function createWindow(application: Adw.Application): Adw.ApplicationWindow {
@@ -41,8 +79,21 @@ export function createWindow(application: Adw.Application): Adw.ApplicationWindo
   let order: SortOrder = "name";
   const filter: Filter = { query: "", source: null };
 
-  const list = new Gtk.ListBox({ selectionMode: Gtk.SelectionMode.NONE, valign: Gtk.Align.START });
-  list.add_css_class("boxed-list");
+  let tiles: Tile[] = [];
+  let selecting = false;
+  /** Ids of the selected apps, kept across re-sorting and filtering. */
+  const selected = new Set<string>();
+
+  const grid = new Gtk.FlowBox({
+    selectionMode: Gtk.SelectionMode.NONE,
+    activateOnSingleClick: true,
+    homogeneous: true,
+    valign: Gtk.Align.START,
+    minChildrenPerLine: 2,
+    maxChildrenPerLine: 12,
+    columnSpacing: 6,
+    rowSpacing: 6,
+  });
 
   const title = new Adw.WindowTitle({ title: "Usher" });
   const stack = new Gtk.Stack();
@@ -61,15 +112,15 @@ export function createWindow(application: Adw.Application): Adw.ApplicationWindo
     new Gtk.ScrolledWindow({
       hscrollbarPolicy: Gtk.PolicyType.NEVER,
       child: new Adw.Clamp({
-        maximumSize: 700,
+        maximumSize: 1200,
         marginTop: 18,
         marginBottom: 18,
         marginStart: 12,
         marginEnd: 12,
-        child: list,
+        child: grid,
       }),
     }),
-    "list",
+    "grid",
   );
   stack.add_named(
     new Adw.StatusPage({ iconName: "edit-find-symbolic", title: "No applications found" }),
@@ -81,23 +132,46 @@ export function createWindow(application: Adw.Application): Adw.ApplicationWindo
   });
   stack.add_named(failed, "failed");
 
-  /** Apply the filter to the rows, which sit in the same order as `apps`. */
+  const selectionLabel = new Gtk.Label();
+  const uninstallSelected = new Gtk.Button({ label: "Uninstall" });
+  uninstallSelected.add_css_class("destructive-action");
+
+  /** Bring the check marks and the selection bar in line with `selected`. */
+  const syncSelection = (): void => {
+    tiles.forEach(({ child, check }, index) => {
+      const chosen = selected.has(apps[index]!.id);
+      check.visible = selecting;
+      check.active = chosen;
+      if (chosen) child.add_css_class("chosen");
+      else child.remove_css_class("chosen");
+    });
+    selectionLabel.label =
+      selected.size === 0 ? "Click apps to select them" : `${selected.size} selected`;
+    uninstallSelected.sensitive = selected.size > 0;
+  };
+
+  /** Apply the filter to the tiles, which sit in the same order as `apps`. */
   const refilter = (): void => {
-    list.invalidate_filter();
+    grid.invalidate_filter();
     const shown = apps.filter((app) => matches(app, filter)).length;
     title.subtitle =
       shown === apps.length ? `${apps.length} applications` : `${shown} of ${apps.length}`;
-    stack.visibleChildName = shown === 0 ? "empty" : "list";
+    stack.visibleChildName = shown === 0 ? "empty" : "grid";
   };
-  list.set_filter_func((row) => {
-    const app = apps[row.get_index()];
+  grid.set_filter_func((child) => {
+    const app = apps[child.get_index()];
     return app !== undefined && matches(app, filter);
   });
 
   const show = (loaded: App[]): void => {
     apps = sortApps(loaded, order);
-    list.remove_all();
-    for (const app of apps) list.append(appRow(app, order));
+    // An app that has gone since the last load cannot stay selected.
+    const present = new Set(apps.map((app) => app.id));
+    for (const id of selected) if (!present.has(id)) selected.delete(id);
+    grid.remove_all();
+    tiles = apps.map((app) => appTile(app, order));
+    for (const tile of tiles) grid.append(tile.child);
+    syncSelection();
     refilter();
   };
 
@@ -151,9 +225,36 @@ export function createWindow(application: Adw.Application): Adw.ApplicationWindo
   general.append("About Usher", "app.about");
   menu.append_section(null, general);
 
+  const selectButton = new Gtk.ToggleButton({
+    iconName: "object-select-symbolic",
+    tooltipText: "Select Several Apps",
+  });
+  const selectAll = new Gtk.Button({ label: "Select All" });
+  const selectionBar = new Gtk.ActionBar({ revealed: false });
+  selectionBar.pack_start(selectAll);
+  selectionBar.set_center_widget(selectionLabel);
+  selectionBar.pack_end(uninstallSelected);
+
+  const setSelecting = (on: boolean): void => {
+    selecting = on;
+    if (!on) selected.clear();
+    selectButton.active = on;
+    selectionBar.revealed = on;
+    syncSelection();
+  };
+  selectButton.connect("toggled", () => {
+    if (selectButton.active !== selecting) setSelecting(selectButton.active);
+  });
+  // "All" means everything the search and source filter currently show.
+  selectAll.connect("clicked", () => {
+    for (const app of apps) if (matches(app, filter)) selected.add(app.id);
+    syncSelection();
+  });
+
   const header = new Adw.HeaderBar({ titleWidget: title });
   header.pack_start(searchButton);
   header.pack_start(sources);
+  header.pack_end(selectButton);
   header.pack_end(
     new Gtk.MenuButton({
       iconName: "open-menu-symbolic",
@@ -166,6 +267,7 @@ export function createWindow(application: Adw.Application): Adw.ApplicationWindo
   const listView = new Adw.ToolbarView({ content: stack });
   listView.add_top_bar(header);
   listView.add_top_bar(searchBar);
+  listView.add_bottom_bar(selectionBar);
 
   const navigation = new Adw.NavigationView();
   navigation.add(new Adw.NavigationPage({ title: "Usher", tag: "list", child: listView }));
@@ -174,19 +276,34 @@ export function createWindow(application: Adw.Application): Adw.ApplicationWindo
   const window = new Adw.ApplicationWindow({
     application,
     title: "Usher",
-    defaultWidth: 760,
+    defaultWidth: 900,
     defaultHeight: 720,
     content: toasts,
   });
   searchBar.keyCaptureWidget = window;
 
-  list.connect("row-activated", (_list, row) => {
-    const app = apps[row.get_index()];
+  const styles = new Gtk.CssProvider();
+  styles.load_from_string(CSS);
+  Gtk.StyleContext.add_provider_for_display(
+    Gdk.Display.get_default()!,
+    styles,
+    Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
+  );
+
+  const toast = (message: string): void => toasts.add_toast(new Adw.Toast({ title: message }));
+
+  grid.connect("child-activated", (_grid, child) => {
+    const app = apps[child.get_index()];
     if (!app) return;
+    if (selecting) {
+      if (!selected.delete(app.id)) selected.add(app.id);
+      syncSelection();
+      return;
+    }
     navigation.push(
       detailsPage(app, {
         window,
-        toast: (message) => toasts.add_toast(new Adw.Toast({ title: message })),
+        toast,
         removed: () => {
           navigation.pop();
           void reload();
@@ -194,6 +311,30 @@ export function createWindow(application: Adw.Application): Adw.ApplicationWindo
       }),
     );
   });
+
+  uninstallSelected.connect("clicked", () => {
+    const chosen = apps.filter((app) => selected.has(app.id));
+    selectionBar.sensitive = false;
+    void uninstallApps(chosen, {
+      window,
+      toast,
+      busy: (running) => (uninstallSelected.label = running ? "Uninstalling…" : "Uninstall"),
+    }).then((removed) => {
+      selectionBar.sensitive = true;
+      if (!removed) return;
+      setSelecting(false);
+      void reload();
+    });
+  });
+
+  // Escape leaves selection mode, unless the search bar wants it first.
+  const keys = new Gtk.EventControllerKey();
+  keys.connect("key-pressed", (_controller, key) => {
+    if (key !== Gdk.KEY_Escape || !selecting || searchBar.searchModeEnabled) return false;
+    setSelecting(false);
+    return true;
+  });
+  window.add_controller(keys);
 
   const sort = Gio.SimpleAction.new_stateful(
     "sort",

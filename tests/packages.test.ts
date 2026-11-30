@@ -8,6 +8,7 @@ import {
   parseFlatpakList,
   parseSize,
   planRemoval,
+  planRemovals,
 } from "../src/core/packages.ts";
 
 function app(overrides: Partial<App>): App {
@@ -127,5 +128,47 @@ describe("planRemoval", () => {
       kind: "trash",
       paths: [desktopFile],
     });
+  });
+});
+
+describe("planRemovals", () => {
+  const vim = app({ id: "vim.desktop", packageName: "vim" });
+  const gvim = app({ id: "gvim.desktop", packageName: "vim" });
+  const calc = app({ id: "calc.desktop", packageName: "gnome-calculator" });
+  const userFlat = app({ source: "flatpak", packageName: "org.a.A", installation: "user" });
+  const systemFlat = app({ source: "flatpak", packageName: "org.b.B", installation: "system" });
+  const local = app({ source: "local", desktopFile: "/home/ada/a.desktop" });
+  const orphan = app({ id: "orphan.desktop" });
+
+  test("system packages share one command and one dry run, without duplicates", () => {
+    expect(planRemovals([vim, gvim, calc]).removals).toEqual([
+      {
+        kind: "command",
+        argv: ["pkexec", "apt-get", "remove", "-y", "vim", "gnome-calculator"],
+        simulate: ["apt-get", "-s", "remove", "vim", "gnome-calculator"],
+      },
+    ]);
+  });
+
+  test("flatpaks are batched per installation, and trashed files go together at the end", () => {
+    const plan = planRemovals([local, userFlat, systemFlat, calc], { deleteData: true });
+    expect(
+      plan.removals.map((removal) => (removal.kind === "command" ? removal.argv : removal.paths)),
+    ).toEqual([
+      ["flatpak", "uninstall", "--noninteractive", "--user", "--delete-data", "org.a.A"],
+      ["flatpak", "uninstall", "--noninteractive", "--system", "--delete-data", "org.b.B"],
+      ["pkexec", "apt-get", "remove", "-y", "gnome-calculator"],
+      ["/home/ada/a.desktop"],
+    ]);
+  });
+
+  test("apps with no known way out are reported, not dropped silently", () => {
+    const plan = planRemovals([orphan, calc]);
+    expect(plan.skipped).toEqual([orphan]);
+    expect(plan.removable).toEqual([calc]);
+  });
+
+  test("nothing to do", () => {
+    expect(planRemovals([orphan])).toEqual({ removals: [], removable: [], skipped: [orphan] });
   });
 });

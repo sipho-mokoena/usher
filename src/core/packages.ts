@@ -137,3 +137,58 @@ export function planRemoval(app: App, options: RemovalOptions = {}): Removal | n
       return { kind: "trash", paths: [app.desktopFile] };
   }
 }
+
+export interface RemovalPlan {
+  /** What to run, with apps that are removed the same way batched into one step. */
+  removals: Removal[];
+  /** The apps those steps remove. */
+  removable: App[];
+  /** The apps Usher does not know how to uninstall. */
+  skipped: App[];
+}
+
+/**
+ * Plan the removal of several apps at once. Apps removed by the same tool share one command, so a
+ * batch of system packages asks for authorisation once and is checked for dependents as a whole.
+ */
+export function planRemovals(apps: App[], options: RemovalOptions = {}): RemovalPlan {
+  const removable: App[] = [];
+  const skipped: App[] = [];
+  // Keyed by everything in the command but the package names, which are collected per key.
+  const commands = new Map<
+    string,
+    { head: string[]; simulate: string[] | null; names: string[] }
+  >();
+  const trash = new Set<string>();
+
+  for (const app of apps) {
+    const removal = planRemoval(app, options);
+    if (removal === null) {
+      skipped.push(app);
+      continue;
+    }
+    removable.push(app);
+    if (removal.kind === "trash") {
+      for (const path of removal.paths) trash.add(path);
+      continue;
+    }
+    const head = removal.argv.slice(0, -1);
+    const key = head.join(" ");
+    const batch = commands.get(key) ?? {
+      head,
+      simulate: removal.simulate?.slice(0, -1) ?? null,
+      names: [],
+    };
+    const name = removal.argv.at(-1)!;
+    if (!batch.names.includes(name)) batch.names.push(name);
+    commands.set(key, batch);
+  }
+
+  const removals: Removal[] = [...commands.values()].map(({ head, simulate, names }) => ({
+    kind: "command",
+    argv: [...head, ...names],
+    simulate: simulate && [...simulate, ...names],
+  }));
+  if (trash.size > 0) removals.push({ kind: "trash", paths: [...trash] });
+  return { removals, removable, skipped };
+}

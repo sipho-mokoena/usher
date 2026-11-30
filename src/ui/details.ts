@@ -1,19 +1,18 @@
 import Adw from "gi://Adw?version=1";
 import Gio from "gi://Gio";
 import Gtk from "gi://Gtk?version=4.0";
-import GLib from "gi://GLib";
 import { formatSize, SOURCE_LABELS, type App } from "../core/model.ts";
-import { flatpakDataDir, parseAptSimulation, planRemoval, type Removal } from "../core/packages.ts";
+import { planRemoval } from "../core/packages.ts";
 import { isAutostart, setAutostart } from "../gjs/autostart.ts";
-import { launch, remove } from "../gjs/catalog.ts";
-import { run } from "../gjs/exec.ts";
+import { launch } from "../gjs/catalog.ts";
+import { uninstallApps } from "./uninstall.ts";
 import { appIcon, errorMessage } from "./util.ts";
 
 /** What a details page needs from the window that shows it. */
 export interface Host {
   window: Gtk.Window;
   toast(message: string): void;
-  /** Called once the app is gone: leave the page and refresh the list. */
+  /** Called once the app is gone: leave the page and refresh the grid. */
   removed(app: App): void;
 }
 
@@ -25,68 +24,6 @@ function property(title: string, value: string | null): Adw.ActionRow | null {
   row.subtitleSelectable = true;
   row.add_css_class("property");
   return row;
-}
-
-/** Describe what confirming will do, including anything else the package manager would take. */
-async function describeRemoval(app: App, removal: Removal): Promise<string> {
-  if (removal.kind === "trash") {
-    return `These files will be moved to the trash:\n\n${removal.paths.join("\n")}`;
-  }
-  if (removal.simulate === null) {
-    return `${SOURCE_LABELS[app.source]} “${app.packageName}” will be removed.`;
-  }
-  const all = parseAptSimulation(await run(removal.simulate));
-  const others = all.filter((name) => name !== app.packageName);
-  if (others.length === 0) return `The package “${app.packageName}” will be removed.`;
-  return (
-    `Removing “${app.packageName}” also removes ${others.length} ` +
-    `${others.length === 1 ? "package that depends" : "packages that depend"} on it:\n\n` +
-    others.join(", ")
-  );
-}
-
-/** A "delete data too" choice, offered only for a Flatpak that has left data behind. */
-function deleteDataChoice(app: App): Gtk.CheckButton | null {
-  if (app.source !== "flatpak" || app.packageName === null) return null;
-  const dir = flatpakDataDir(GLib.get_home_dir(), app.packageName);
-  if (!GLib.file_test(dir, GLib.FileTest.IS_DIR)) return null;
-  return new Gtk.CheckButton({
-    label: "Also delete this app’s data and settings",
-    halign: Gtk.Align.CENTER,
-  });
-}
-
-async function uninstall(app: App, host: Host, button: Gtk.Button): Promise<void> {
-  const removal = planRemoval(app);
-  if (removal === null) return;
-  button.sensitive = false;
-  try {
-    const deleteData = deleteDataChoice(app);
-    const dialog = new Adw.AlertDialog({
-      heading: `Uninstall ${app.name}?`,
-      body: await describeRemoval(app, removal),
-      extraChild: deleteData,
-    });
-    dialog.add_response("cancel", "Cancel");
-    dialog.add_response("uninstall", "Uninstall");
-    dialog.set_response_appearance("uninstall", Adw.ResponseAppearance.DESTRUCTIVE);
-    dialog.defaultResponse = "cancel";
-    dialog.closeResponse = "cancel";
-    const response = await new Promise<string>((resolve) => {
-      dialog.connect("response", (_dialog, id) => resolve(id));
-      dialog.present(host.window);
-    });
-    if (response !== "uninstall") return;
-    button.label = "Uninstalling…";
-    await remove(planRemoval(app, { deleteData: deleteData?.active ?? false }) ?? removal);
-    host.toast(`${app.name} was uninstalled`);
-    host.removed(app);
-  } catch (e) {
-    host.toast(`Could not uninstall ${app.name}: ${errorMessage(e)}`);
-  } finally {
-    button.label = "Uninstall";
-    button.sensitive = true;
-  }
 }
 
 function autostartRow(app: App, host: Host): Adw.SwitchRow {
@@ -140,7 +77,16 @@ export function detailsPage(app: App, host: Host): Adw.NavigationPage {
   if (!removable) {
     uninstallButton.tooltipText = "Usher could not find the package that installed this app";
   } else {
-    uninstallButton.connect("clicked", () => void uninstall(app, host, uninstallButton));
+    uninstallButton.connect("clicked", () => {
+      uninstallButton.sensitive = false;
+      void uninstallApps([app], {
+        ...host,
+        busy: (running) => (uninstallButton.label = running ? "Uninstalling…" : "Uninstall"),
+      }).then((removed) => {
+        uninstallButton.sensitive = true;
+        if (removed) host.removed(app);
+      });
+    });
   }
 
   const actions = new Gtk.Box({ spacing: 12, halign: Gtk.Align.CENTER, marginTop: 12 });

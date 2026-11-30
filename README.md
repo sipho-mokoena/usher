@@ -5,11 +5,12 @@
 A GNOME app manager. It lists the applications installed on this machine, tells you where each one
 came from, and lets you open or uninstall it.
 
-- **Browse and search** everything the desktop would show, filter by source, and sort by name or
-  by installed size to see what takes up the most space.
+- **Browse and search** everything the desktop would show as a grid, filter by source, and sort by
+  name or by installed size to see what takes up the most space.
 - **Inspect** an app: source, package or Flatpak ID, version, installed size, command, desktop file.
 - **Start at login**: switch autostart on or off per app.
-- **Uninstall** it the way it was installed:
+- **Uninstall** it the way it was installed, or tick several apps and uninstall them in one go
+  (system packages are then removed together, behind a single password prompt):
 
   | Source         | How it is removed                                                                                 |
   | -------------- | ------------------------------------------------------------------------------------------------- |
@@ -57,6 +58,6 @@ throwaway home directory, bundled by Vite+ and driven from the same `vp test`.
 | ----------- | ------------------------------------------------------------------------------------------- |
 | `src/core/` | Pure logic: classifying apps, filtering, parsing package-tool output, planning a removal.   |
 | `src/gjs/`  | The parts that touch the system: reading desktop entries, running commands, trashing files. |
-| `src/ui/`   | The window and the details page.                                                            |
+| `src/ui/`   | The window, the details page and the uninstall flow.                                        |
 | `tests/`    | Tests for `src/core/` in Node, and for `src/gjs/` under gjs (`tests/gjs/`).                 |
 | `data/`     | The launcher and icon. `scripts/install.sh` installs them with the built app.               |
